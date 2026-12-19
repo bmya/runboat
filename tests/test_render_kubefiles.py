@@ -246,9 +246,9 @@ def test_build_auth_password_per_repo() -> None:
     assert a != settings.build_auth_password("acme/other")
 
 
-def test_start_disables_cron_threads() -> None:
-    """The live server shares its database with the test job: its crons must not
-    run on their own."""
+def test_start_does_not_write_to_the_database() -> None:
+    """The live server shares its database with the test job: it must not run
+    crons on its own nor load the language again."""
     deployment_vars = make_deployment_vars(
         mode=DeploymentMode.deployment,
         build_name="build-name",
@@ -263,3 +263,6 @@ def test_start_disables_cron_threads() -> None:
     setting = 'echo "max_cron_threads=0" >> ${ODOO_RC}'
     assert setting in script.splitlines()
     assert script.index(setting) < script.index("unbuffer ")
+    command = script[script.index("unbuffer ") :]
+    assert "--load-language" not in command
+    assert "EXTRA_ARGS" not in command
