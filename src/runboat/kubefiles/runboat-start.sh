@@ -65,16 +65,15 @@ fi
 
 oca_wait_for_postgres
 
+# No --load-language here: runboat-initialize.sh already loaded the language.
+# Loading it again on every start rewrites the translated records of all the
+# modules (e.g. res_groups) while the test job may be running on the same
+# database, and the tests fail with "could not serialize access due to
+# concurrent update".
 # --db_user is necessary for Odoo <= 10
-ODOO_EXTRA_ARGS=""
-if [ -n "${RUNBOAT_LOAD_LANG:-}" ]; then
-    ODOO_EXTRA_ARGS="${ODOO_EXTRA_ARGS} --load-language=${RUNBOAT_LOAD_LANG}"
-fi
-
 unbuffer $(which odoo || which openerp-server) \
   --data-dir=/mnt/data/odoo-data-dir \
   --db-filter=^${PGDATABASE}$ \
   --db_user=${PGUSER} \
   --smtp=localhost \
-  --smtp-port=1025 \
-  ${ODOO_EXTRA_ARGS}
+  --smtp-port=1025
