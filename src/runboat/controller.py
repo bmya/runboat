@@ -200,11 +200,22 @@ class Controller:
             job_kind = job.metadata.labels.get("runboat/job-kind")
             if job_kind not in ("initialize", "cleanup", "test"):
                 continue
+            if job_kind == "test" and job.metadata.deletion_timestamp:
+                # Killed to run the tests again (or with its build). Kubernetes
+                # sends a last MODIFIED event with the state the job had, which says
+                # nothing about the new run.
+                continue
             if event_type in (None, "ADDED", "MODIFIED"):
-                # Look for build in local db and also in k8s api.
-                # This is necessary because job events may come before build events
-                # have arrived.
-                build = await self.get_build(build_name, db_only=False)
+                if job_kind == "test":
+                    # What was already published is recorded on the deployment. Read
+                    # it from the k8s api, as the local db may lag behind our own
+                    # changes.
+                    build = await Build.from_name(build_name)
+                else:
+                    # Look for build in local db and also in k8s api.
+                    # This is necessary because job events may come before build
+                    # events have arrived.
+                    build = await self.get_build(build_name, db_only=False)
                 if build is None:
                     _logger.warning(
                         f"Received job event for {job.metadata.name} "
@@ -230,11 +241,11 @@ class Controller:
                         await build.on_cleanup_failed()
                 if job_kind == "test":
                     if job.status.active:
-                        await build.on_test_started()
+                        await build.on_test_started(job.metadata.uid)
                     elif job.status.succeeded:
-                        await build.on_test_succeeded()
+                        await build.on_test_succeeded(job.metadata.uid)
                     elif job.status.failed:
-                        await build.on_test_failed()
+                        await build.on_test_failed(job.metadata.uid)
             elif event_type == "DELETED":
                 pass
 

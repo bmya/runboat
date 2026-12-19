@@ -46,6 +46,7 @@ class Build(BaseModel):
     status: BuildStatus
     init_status: BuildInitStatus
     test_status: str | None = None  # "running" | "succeeded" | "failed" | None
+    test_job_uid: str | None = None  # uid of the job test_status comes from
     desired_replicas: int
     last_scaled: datetime.datetime
     created: datetime.datetime
@@ -63,6 +64,7 @@ class Build(BaseModel):
             self.status == other.status
             and self.init_status == other.init_status
             and self.test_status == other.test_status
+            and self.test_job_uid == other.test_job_uid
             and self.desired_replicas == other.desired_replicas
             and self.last_scaled == other.last_scaled
         )
@@ -88,6 +90,8 @@ class Build(BaseModel):
             ),
             init_status=deployment.metadata.annotations["runboat/init-status"],
             test_status=deployment.metadata.annotations.get("runboat/test-status") or None,
+            test_job_uid=deployment.metadata.annotations.get("runboat/test-job-uid")
+            or None,
             status=cls._status_from_deployment(deployment),
             desired_replicas=deployment.spec.replicas or 0,
             last_scaled=deployment.metadata.annotations.get("runboat/last-scaled")
@@ -348,48 +352,60 @@ class Build(BaseModel):
     async def test_log(self) -> str | None:
         return await k8s.log(self.name, k8s.DeploymentMode.test)
 
-    async def on_test_started(self) -> None:
-        _logger.info(f"Test job started for {self}.")
-        await self._patch(test_status="running")
+    async def _on_test_event(
+        self, job_uid: str, test_status: str, comment: str | None = None
+    ) -> None:
+        """Publish the state of a test job, once per job and state.
+
+        The same state of a job is received several times: existing jobs are
+        listed again each time the job watcher (re)starts. The test status alone
+        cannot tell these repetitions from a new run with the same result, hence
+        the uid of the job, which is different for each run.
+        """
+        if self.test_job_uid == job_uid and self.test_status in (
+            test_status,
+            "succeeded",
+            "failed",
+        ):
+            # Already published, or late event of a job that has completed.
+            return
+        if self.test_job_uid is None and self.test_status == test_status != "running":
+            # Result published before job uids were recorded: adopt the job.
+            await self._patch(test_job_uid=job_uid, not_found_ok=True)
+            return
+        _logger.info(f"Test job {job_uid} {test_status} for {self}.")
         await github.notify_status(
             self.commit_info.repo,
             self.commit_info.git_commit,
-            GitHubStatusState.pending,
+            {
+                "running": GitHubStatusState.pending,
+                "succeeded": GitHubStatusState.success,
+                "failed": GitHubStatusState.failure,
+            }[test_status],
             target_url=self.webui_link,
             context="runboat/test",
+        )
+        if comment:
+            await github.post_pr_comment(
+                self.commit_info.repo,
+                self.commit_info.pr,
+                f"{comment} [Ver logs]({settings.base_url}"
+                f"/webui/log-viewer.html?name={self.name}&kind=test)",
+            )
+        # Record it last: if GitHub is unreachable, the exception restarts the job
+        # watcher, which must find the result still unpublished and try again.
+        await self._patch(
+            test_status=test_status, test_job_uid=job_uid, not_found_ok=True
         )
 
-    async def on_test_succeeded(self) -> None:
-        _logger.info(f"Test job succeeded for {self}.")
-        await self._patch(test_status="succeeded")
-        await github.notify_status(
-            self.commit_info.repo,
-            self.commit_info.git_commit,
-            GitHubStatusState.success,
-            target_url=self.webui_link,
-            context="runboat/test",
-        )
-        await github.post_pr_comment(
-            self.commit_info.repo,
-            self.commit_info.pr,
-            f"✅ Tests pasaron. [Ver logs]({settings.base_url}/webui/log-viewer.html?name={self.name}&kind=test)",
-        )
+    async def on_test_started(self, job_uid: str) -> None:
+        await self._on_test_event(job_uid, "running")
 
-    async def on_test_failed(self) -> None:
-        _logger.info(f"Test job failed for {self}.")
-        await self._patch(test_status="failed")
-        await github.notify_status(
-            self.commit_info.repo,
-            self.commit_info.git_commit,
-            GitHubStatusState.failure,
-            target_url=self.webui_link,
-            context="runboat/test",
-        )
-        await github.post_pr_comment(
-            self.commit_info.repo,
-            self.commit_info.pr,
-            f"❌ Tests fallaron. [Ver logs]({settings.base_url}/webui/log-viewer.html?name={self.name}&kind=test)",
-        )
+    async def on_test_succeeded(self, job_uid: str) -> None:
+        await self._on_test_event(job_uid, "succeeded", "✅ Tests pasaron.")
+
+    async def on_test_failed(self, job_uid: str) -> None:
+        await self._on_test_event(job_uid, "failed", "❌ Tests fallaron.")
 
     async def on_initialize_started(self) -> None:
         if self.init_status in (BuildInitStatus.started, BuildInitStatus.failed):
@@ -456,6 +472,7 @@ class Build(BaseModel):
         self,
         init_status: BuildInitStatus | None = None,
         test_status: str | None = None,
+        test_job_uid: str | None = None,
         desired_replicas: int | None = None,
         remove_finalizers: bool = False,
         not_found_ok: bool = False,
@@ -467,6 +484,14 @@ class Build(BaseModel):
                     "op": "add",
                     "path": "/metadata/annotations/runboat~1test-status",
                     "value": test_status,
+                }
+            )
+        if test_job_uid is not None and test_job_uid != self.test_job_uid:
+            ops.append(
+                {
+                    "op": "add",
+                    "path": "/metadata/annotations/runboat~1test-job-uid",
+                    "value": test_job_uid,
                 }
             )
         if init_status is not None and init_status != self.init_status:
