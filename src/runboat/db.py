@@ -63,6 +63,7 @@ class BuildsDb:
             "    status TEXT NOT NULL, "
             "    init_status TEXT NOT NULL, "
             "    test_status TEXT, "
+            "    test_job_uid TEXT, "
             "    last_scaled TEXT NOT NULL, "
             "    created TEXT NOT NULL"
             ")"
@@ -122,10 +123,11 @@ class BuildsDb:
                 "    status,"
                 "    init_status, "
                 "    test_status, "
+                "    test_job_uid, "
                 "    last_scaled, "
                 "    created"
                 ") "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (
                     build.name,
                     build.deployment_name,
@@ -137,6 +139,7 @@ class BuildsDb:
                     build.status,
                     build.init_status,
                     build.test_status,
+                    build.test_job_uid,
                     build.last_scaled.isoformat(),
                     build.created.isoformat(),
                 ),
