@@ -23,6 +23,13 @@ echo "admin_passwd=$(python3 -c 'import secrets; print(secrets.token_hex())')" >
 # .cfg is ignored, while an unknown flag makes odoo-bin exit on old versions.
 echo "http_interface=0.0.0.0" >> ${ODOO_RC}
 
+# No automatic crons: this server shares its database with the test job
+# (runboat-test.sh), which may start at the same time. A cron run here updates
+# its ir_cron row, and a test calling method_direct_trigger() on that cron then
+# fails with "could not serialize access due to concurrent update".
+# Crons can still be run by hand from Settings > Technical > Scheduled Actions.
+echo "max_cron_threads=0" >> ${ODOO_RC}
+
 # Add extra addons repos (cloned during init) to ADDONS_PATH.
 # The init job exported ADDONS_PATH but that change is not persisted across pods,
 # so we reconstruct it here by scanning /mnt/data/extra-addons/.

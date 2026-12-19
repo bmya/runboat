@@ -244,3 +244,22 @@ def test_build_auth_password_per_repo() -> None:
     a = settings.build_auth_password("acme/addons")
     assert a == settings.build_auth_password("ACME/Addons")
     assert a != settings.build_auth_password("acme/other")
+
+
+def test_start_disables_cron_threads() -> None:
+    """The live server shares its database with the test job: its crons must not
+    run on their own."""
+    deployment_vars = make_deployment_vars(
+        mode=DeploymentMode.deployment,
+        build_name="build-name",
+        slug="build-slug",
+        commit_info=CommitInfo(
+            repo="oca/mis-builder", target_branch="15.0", pr=None, git_commit="abc"
+        ),
+        build_settings=BuildSettings(image="ghcr.io/oca/oca-ci:py3.8-odoo15.0"),
+    )
+    with _render_kubefiles(settings.build_default_kubefiles_path, deployment_vars) as p:
+        script = (p / "runboat-start.sh").read_text()
+    setting = 'echo "max_cron_threads=0" >> ${ODOO_RC}'
+    assert setting in script.splitlines()
+    assert script.index(setting) < script.index("unbuffer ")
